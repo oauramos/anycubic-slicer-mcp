@@ -400,3 +400,12 @@ def test_every_tool_is_documented():
         assert t.description and len(t.description) > 80, t.name
         for key, prop in t.inputSchema.get("properties", {}).items():
             assert prop.get("description"), f"{t.name}.{key}"
+
+
+def test_flattened_user_presets_are_marked_as_system():
+    """A flattened preset has no parent left. Marked "User", the slicer looks for that parent's name, finds none and
+    rejects every process as "not compatible with printer"."""
+    flat = flatten_for_cli({"name": "My Printer - Copy", "from": "User", "inherits": "Test Printer 0.4 nozzle",
+                            "printable_height": "238"})
+    assert flat["from"] == "system" and flat["inherits"] == ""
+    assert flat["name"] == "My Printer - Copy" and flat["printable_height"] == "238"
