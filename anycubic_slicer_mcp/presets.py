@@ -316,7 +316,9 @@ def flatten_for_cli(settings: dict[str, Any]) -> dict[str, Any]:
     """A self-contained preset the command-line slicer accepts (no parent lookups)."""
     flat = {k: v for k, v in settings.items() if k not in {"inherits", "base_id", "user_id", "updated_time"}}
     flat["inherits"] = ""
-    flat.setdefault("from", "system")
+    # With the parent merged in, a preset still marked "User" makes the slicer look up that parent's name, find it
+    # empty and refuse every process as "not compatible with printer".
+    flat["from"] = "system"
     flat["instantiation"] = "true"
     if flat.get("default_filament_colour") and not flat.get("filament_colour"):
         flat["filament_colour"] = flat["default_filament_colour"]  # otherwise the slicer paints it orange
