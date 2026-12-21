@@ -87,3 +87,24 @@ def test_slice_with_a_user_copy_of_a_printer(slicer, tmp_path):
         gcode = Path(r["plates"][0]["gcode"]).read_text(encoding="utf-8", errors="replace")
         assert "; printable_height = 123" in gcode
         assert walls is None or f"; wall_loops = {walls}" in gcode
+
+
+def test_slice_with_a_filament_made_from_scratch(slicer, tmp_path):
+    """A user filament without a system parent slices, though the window saves it without a "type"."""
+    printer = slicer.library.system_root("machine", slicer.library.selection()["machine"]).name
+    defaults = slicer.library.defaults_for(printer)
+    base = slicer.library.resolve("filament", defaults["filaments"][0])
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "system").symlink_to(INSTALL.data_dir / "system", target_is_directory=True)
+    (data / INSTALL.config_file.name).write_bytes(INSTALL.config_file.read_bytes())
+    lib = PresetLibrary(Install(INSTALL.executable, data, INSTALL.os_name))
+    folder = lib.user_preset_dir("filament") / "base"
+    folder.mkdir(parents=True)
+    preset = {k: v for k, v in base.items() if k != "type"} | {"name": "Test scratch filament", "from": "User", "inherits": ""}
+    (folder / "Test scratch filament.json").write_text(json.dumps(preset))
+    cube = calibration.box(0, 0, 0, 20, 20, 5)
+    r = Slicer(lib.install, lib).slice(SliceRequest(models=[], extra_meshes=[("cube", cube)], printer=printer,
+                                                    process=defaults["process"], filaments=["Test scratch filament"], output_dir=str(tmp_path / "out")))
+    gcode = Path(r["plates"][0]["gcode"]).read_text(encoding="utf-8", errors="replace")
+    assert '; filament_settings_id = "Test scratch filament"' in gcode
