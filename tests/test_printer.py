@@ -1,5 +1,6 @@
 """Printer LAN-mode client, tested against a fake printer (no network, no MQTT broker)."""
 import base64
+import copy
 import hashlib
 import json
 
@@ -218,3 +219,66 @@ def test_printer_host_is_remembered_without_secrets(tmp_path, monkeypatch):
 def test_request_urls_are_not_logged():
     import logging
     assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
+
+
+class SlotLink(FakeLink):
+    """An idle printer with one colour unit: slot 1 holds PLA, slot 2 a tagged spool, slot 3 nothing."""
+
+    def __init__(self, obeys=True, state="free", boxes=(0,)):
+        super().__init__([])
+        self.obeys, self.state = obeys, state
+        self.boxes = [{"id": b, "loaded_slot": -1, "slots": [
+            {"index": 0, "sku": "", "type": "PLA", "color": [255, 106, 20], "edit_status": 1, "status": 5},
+            {"index": 1, "sku": "AHPLBK-101", "type": "PLA", "color": [0, 0, 0], "edit_status": 0, "status": 5},
+            {"index": 2, "sku": "", "type": "", "color": [0, 0, 0], "edit_status": 2, "status": 4}]} for b in boxes]
+
+    def send(self, type_, action, data=None, role="web"):
+        self.sent.append((type_, action, data))
+        if type_ == "info":
+            self.messages.append((T + "/info/report", {"type": "info", "data": {"state": self.state, "project": None}}))
+        elif action == "setInfo" and self.obeys:
+            for b in data["multi_color_box"]:
+                for s in b["slots"]:
+                    next(x for x in self.boxes if x["id"] == b["id"])["slots"][s["index"]].update(s)
+        elif action == "getInfo":
+            self.messages.append((T + "/multiColorBox/report", {"type": "multiColorBox", "action": "getInfo", "state": "success",
+                                                                "code": 200, "data": {"multi_color_box": copy.deepcopy(self.boxes)}}))
+
+    def commands(self):
+        return [d["multi_color_box"][0] for _, a, d in self.sent if a == "setInfo"]
+
+
+def test_slot_is_previewed_then_set_and_read_back(monkeypatch):
+    link = SlotLink()
+    monkeypatch.setattr(lan, "open_link", lambda host, timeout=8.0: link)
+    pre = lan.set_slot("192.168.1.84", 1, "PETG", "#1b1b1f", None, confirm=False)
+    assert pre["done"] is False and pre["confirm_required"] and not link.commands()
+    assert pre["before"] == {"material": "PLA", "colour": "#FF6A14"} and pre["after"] == {"material": "PETG", "colour": "#1B1B1F"}
+    done = lan.set_slot("192.168.1.84", 1, "PETG", "#1b1b1f", None, confirm=True)
+    assert done["done"] is True and done["after"] == {"material": "PETG", "colour": "#1B1B1F"} and not done["errors"]
+    assert link.commands() == [{"id": 0, "slots": [{"index": 0, "type": "PETG", "color": [27, 27, 31]}]}]
+    again = lan.set_slot("192.168.1.84", 1, "PETG", "#1B1B1F", None, confirm=True)
+    assert again["done"] is False and "already" in again["reason"] and len(link.commands()) == 1
+
+
+def test_slot_change_is_refused_when_it_cannot_be_right(monkeypatch):
+    link = SlotLink()
+    monkeypatch.setattr(lan, "open_link", lambda host, timeout=8.0: link)
+    for slot, material, colour, why in ((3, "PLA", "#FFFFFF", "is empty"), (9, "PLA", "#FFFFFF", "no slot 9"),
+                                        (1, "PLA", "white", "RRGGBB"), (1, "{PLA}", "#FFFFFF", "plain type")):
+        with pytest.raises(lan.PrinterError, match=why):
+            lan.set_slot("192.168.1.84", slot, material, colour, None, confirm=True)
+    assert "tag" in lan.set_slot("192.168.1.84", 2, "PETG", "#FFFFFF", None, confirm=False)["notes"][0]
+    assert not link.commands()
+    monkeypatch.setattr(lan, "open_link", lambda host, timeout=8.0: SlotLink(state="busy"))
+    with pytest.raises(lan.PrinterError, match="only while it's idle"):
+        lan.set_slot("192.168.1.84", 1, "PETG", "#FFFFFF", None, confirm=True)
+    monkeypatch.setattr(lan, "open_link", lambda host, timeout=8.0: SlotLink(boxes=(0, 1)))
+    with pytest.raises(lan.PrinterError, match="2 colour units"):
+        lan.set_slot("192.168.1.84", 1, "PETG", "#FFFFFF", None, confirm=True)
+
+
+def test_slot_change_the_printer_ignores_is_reported(monkeypatch):
+    monkeypatch.setattr(lan, "open_link", lambda host, timeout=8.0: SlotLink(obeys=False))
+    out = lan.set_slot("192.168.1.84", 1, "PETG", "#FFFFFF", None, confirm=True)
+    assert out["done"] is False and out["after"]["material"] == "PLA" and "didn't take" in out["notes"][-1]
