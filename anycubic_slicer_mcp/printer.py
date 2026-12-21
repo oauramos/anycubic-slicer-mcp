@@ -17,6 +17,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -847,6 +848,84 @@ def dry(host: str, action: str, temperature_c: int, hours: float, box: int | Non
         if not ok:
             result["notes"] = [*notes, "The ACE unit didn't confirm. Check printer_status before trying again."]
         return result
+
+
+# ------------------------------------------------------------------ what's in a slot
+MATERIAL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+ -]{1,19}")
+COLOUR_RE = re.compile(r"#?[0-9A-Fa-f]{6}")
+
+
+def set_slot(host: str, slot: int, material: str, colour: str, box: int | None, confirm: bool) -> dict:
+    """Tell the printer which material and colour a slot holds, only with confirm=True. Without it, return what would change."""
+    material, colour = material.strip(), colour.strip()
+    if not MATERIAL_RE.fullmatch(material):
+        raise PrinterError("material must be a plain type such as 'PLA', 'PETG' or 'PLA+'.")
+    if not COLOUR_RE.fullmatch(colour):
+        raise PrinterError("colour must be '#RRGGBB'.")
+    rgb = _rgb(colour)
+    with open_link(host) as link:
+        st = State(link.c.model_id)
+
+        def read(pred, seconds: float, *asks: tuple[str, str]) -> bool:
+            n = len(link.messages)
+            for type_, action in asks:
+                link.send(type_, action)
+
+            def check(msgs) -> bool:
+                for topic, msg in list(msgs[n:]):
+                    st.feed(topic, msg)
+                return pred()
+
+            return link.wait_for(check, seconds)
+
+        read(lambda: bool(st.boxes) and "info" in st.seen, 8.0, ("info", "query"), ("multiColorBox", "getInfo"))
+        if not st.boxes:
+            raise PrinterError("No colour unit answered.")
+        if st.job or st.info.get("state") not in ("free", None):
+            raise PrinterError(f"The printer is '{st.state_name()}'. Change a slot only while it's idle.")
+        if box is None and len(st.boxes) > 1:
+            raise PrinterError(f"This printer has {len(st.boxes)} colour units; pass box ({', '.join(map(str, sorted(st.boxes)))}).")
+        bid = next(iter(st.boxes)) if box is None else box
+        slots = st.boxes[bid].get("slots", {}) if bid in st.boxes else {}
+        if slot - 1 not in slots:
+            raise PrinterError(f"There's no slot {slot} in colour unit {bid}.")
+
+        def now() -> dict:
+            s = st.boxes[bid]["slots"][slot - 1]
+            return {"material": s.get("type") or None, "colour": _hex(s.get("color"))}
+
+        def matches() -> bool:
+            s = st.boxes[bid]["slots"][slot - 1]
+            return s.get("type") == material and list(s.get("color") or [])[:3] == rgb
+
+        raw, before, after = slots[slot - 1], now(), {"material": material, "colour": _hex(rgb)}
+        if raw.get("edit_status") == 2:
+            raise PrinterError(f"Slot {slot} is empty. Load the spool first.")
+        notes = []
+        if raw.get("sku"):
+            notes.append("The printer read this spool from its tag, and may put the tag's values back.")
+        out = {"box": bid, "slot": slot, "before": before, "after": after, "notes": notes}
+        if matches():
+            return {"done": False, "reason": f"Slot {slot} already says that.", **out}
+        if not confirm:
+            return {"done": False, "confirm_required": True, **out,
+                    "will": f"label slot {slot} as {material} {after['colour']} on the printer. Nothing heats or moves",
+                    "next": "Ask the user to confirm, then call set_filament_slot again with confirm=True."}
+        n = len(link.messages)
+        link.send("multiColorBox", "setInfo", {"multi_color_box": [
+            {"id": bid, "slots": [{"index": slot - 1, "type": material, "color": rgb}]}]})
+        ok = False
+        for _ in range(4):  # trust what the unit reports back, not the reply to the command
+            ok = read(matches, 3.0, ("multiColorBox", "getInfo"))
+            if ok:
+                break
+        fresh = State(link.c.model_id)
+        for topic, msg in list(link.messages[n:]):
+            fresh.feed(topic, msg)
+        out |= {"after": now(), "errors": sorted(fresh.errors.values(), key=lambda e: e["code"])}
+        if not ok:
+            out["notes"] = [*notes, "The printer didn't take the change. Set the slot on its screen instead."]
+        return {"done": ok, **out}
 
 
 # ------------------------------------------------------------------ camera

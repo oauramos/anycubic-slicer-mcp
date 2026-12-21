@@ -34,7 +34,8 @@ Anycubic Slicer Next, headless. Typical flows:
 - Find setting names with get_preset(search=...) before passing overrides
   (e.g. sparse_infill_density="20%", wall_loops=3, enable_support=true, support_type="tree(auto)").
 - Plan: find_best_orientation, analyze_strength, check_bed_fit, compare_slices, estimate_cost.
-- Filament from a spool label photo: read the label yourself, then create_filament_profile with what it says.
+- Filament from a spool label photo: read the label yourself, then create_filament_profile with what it says. If the
+  spool is in the printer's colour unit (LAN mode), set_filament_slot gives its slot the same material and colour.
 - Failed print photos: look at them, match to diagnose_print's issue list, call diagnose_print, re-slice with
   its overrides. Calibration: make_calibration_print. Multi-colour waste: optimize_multicolor.
 - Whole multi-part project (folder or .zip): plan_project → ask the user its `questions` (every blocking one must be
@@ -45,7 +46,8 @@ Anycubic Slicer Next, headless. Typical flows:
 - Live printer, two ways. The Kobra X family runs either in LAN mode or on Anycubic Cloud, never both; ask the user
   which if unsure (find_printers finds nothing when LAN mode is off).
   LAN mode: find_printers → printer_status (state, job, temperatures, errors with their meaning, loaded slots) →
-  printer_camera_snapshot. control_print pauses, resumes or stops a print. dry_filament runs an ACE unit's dryer. send_print uploads and starts a file.
+  printer_camera_snapshot. control_print pauses, resumes or stops a print. dry_filament runs an ACE unit's dryer. set_filament_slot labels a
+  slot. send_print uploads and starts a file.
   Cloud (LAN mode off, the phone app keeps working): everything goes through the slicer window, which is signed in
   to the user's account. cloud_printer_status reads its Workbench screen; print_from_slicer starts the plate open in
   the window through its Start Print dialog. Pause/stop on cloud: slicer_click on the Workbench's Pause or End,
@@ -62,7 +64,7 @@ Anycubic Slicer Next, headless. Typical flows:
   its text (macOS, needs the user's Accessibility permission). Use them when the user wants to see or do something
   in the window itself.
 Never claim a print is safe without the user checking the preview. Nothing reaches a printer except send_print,
-control_print, dry_filament, the camera start/stop of printer_camera_snapshot, print_from_slicer and confirmed slicer_click
+control_print, dry_filament, set_filament_slot, the camera start/stop of printer_camera_snapshot, print_from_slicer and confirmed slicer_click
 presses, each as described above.
 """
 
@@ -984,6 +986,28 @@ def dry_filament(
     return lan.dry(h, action.strip().lower(), temperature_c, hours, box, bool(confirm))
 
 
+@mcp.tool(title="Set a slot's filament",
+          annotations=_ann("Set a slot's filament", destructive=True, idempotent=True, open_world=True))
+@threaded
+@_lan
+def set_filament_slot(
+    slot: Annotated[int, Field(description="Slot to label, 1 to 4 as printer_status numbers them.")],
+    material: Annotated[str, Field(description="Material type, e.g. 'PLA' or 'PETG'. Use the filament_type of the preset you'll slice with: send_print compares the two.")],
+    colour_hex: Annotated[str, Field(description="Colour as '#RRGGBB'.")],
+    box: Annotated[int | None, Field(description="Which colour unit, as numbered by printer_status. Only needed with more than one.")] = None,
+    confirm: Annotated[bool, Field(description="False (default) only previews the change. Set True only after the user has said yes in this conversation.")] = False,
+    host: PrinterHost = None,
+) -> dict:
+    """Set the material and colour the printer shows for a slot of its colour unit over LAN mode, after the user confirms.
+
+    Use it after a spool change, e.g. with what a spool label photo says, so the printer's screen and send_print know
+    what is loaded. Call it first without confirm to see the slot before and after. It only changes the label: nothing
+    heats, moves or feeds. The printer must be idle and the slot loaded. Spools the printer identifies by tag may go
+    back to the tag's values. It stores no temperatures; those come from the filament preset (create_filament_profile)."""
+    h = lan.resolve_host(host)
+    return lan.set_slot(h, slot, material, colour_hex, box, bool(confirm))
+
+
 @mcp.tool(title="Send a print to the printer",
           annotations=_ann("Send a print to the printer", destructive=True, idempotent=False, open_world=True))
 @threaded
@@ -1192,12 +1216,15 @@ def setup_check() -> str:
 
 
 @mcp.prompt()
-def filament_from_label(photo_path: str = "") -> str:
-    """Create a filament profile from a photo of the spool label."""
+def filament_from_label(photo_path: str = "", slot: str = "") -> str:
+    """Create a filament profile from a photo of the spool label, and set the printer's slot to match."""
     return (f"Look at the spool label photo{(' at ' + photo_path) if photo_path else ''}. Read the brand, material, "
             "colour, nozzle and bed temperature ranges, diameter, weight and anything else printed on it. If something is "
             "unreadable, say so rather than guessing. Call create_filament_profile with what you read (save=False), show me "
-            "the preview, and save it only after I confirm. Offer to add the spool to my inventory.")
+            "the preview, and save it only after I confirm. Offer to add the spool to my inventory. "
+            f"{'The spool is in slot ' + slot + ' of my printer.' if slot else 'Ask me which slot of the printer the spool is in, if any.'} "
+            "If it's in one, call printer_status, build the profile for that printer model, and use set_filament_slot "
+            "to preview the slot's new material and colour. Show me both previews together, so I confirm once.")
 
 
 @mcp.prompt()
