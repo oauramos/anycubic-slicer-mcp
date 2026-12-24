@@ -252,6 +252,16 @@ def test_files_are_listed_filtered_and_limited(monkeypatch):
     assert {s[:2] for s in link.sent} == {("file", "listLocal")}
 
 
+def test_files_are_newest_first_whatever_the_printer_sends(monkeypatch):
+    day = 86_400_000
+    link = FilesLink({"data": {"records": [_record("old.gcode", timestamp=day), _record("undated.gcode", timestamp=None),
+                                           _record("new.gcode", timestamp=3 * day)], "pages": 2}},
+                     {"data": {"records": [_record("middle.gcode", timestamp=2 * day)], "pages": 2}})
+    monkeypatch.setattr(lan, "open_link", lambda host, timeout=8.0: link)
+    assert [f["name"] for f in lan.files("192.168.1.84")["files"]] == ["new.gcode", "middle.gcode", "old.gcode", "undated.gcode"]
+    assert [f["name"] for f in lan.files("192.168.1.84", limit=1)["files"]] == ["new.gcode"]
+
+
 def test_files_reads_every_page_and_reports_refusals(monkeypatch):
     link = FilesLink({"data": {"records": [_record("a.gcode")], "pages": 2}}, {"data": {"records": [_record("b.gcode")], "pages": 2}})
     monkeypatch.setattr(lan, "open_link", lambda host, timeout=8.0: link)

@@ -714,6 +714,8 @@ def files(host: str, search: str | None = None, limit: int = 50) -> dict:
             records += [r for r in data.get("records") or [] if isinstance(r, dict)]
             pages = data["pages"] if isinstance(data.get("pages"), int) else 1
             page += 1
+    # The Kobra X sends them in no useful order, so sort before the limit cuts the list.
+    records.sort(key=lambda r: r["timestamp"] if isinstance(r.get("timestamp"), (int, float)) else 0, reverse=True)
     rows = []
     for r in records:
         name = str(r.get("filename") or "")
